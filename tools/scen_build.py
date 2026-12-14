@@ -15,7 +15,7 @@ ENTRY_MAX = 0x8000
 def rebuild_entry(blk, ei, msg, sel):
     L, p, end = psi.disasm(blk)
     assert p == end, (ei, p, end)
-    out = bytearray(blk[:0x10]); newpos = {}; fix = []
+    out = bytearray(blk[:0x10]); newpos = {}; fix = []; last36 = b''
     for r in L:
         kind, s, e, info = r
         newpos[s] = len(out)
@@ -24,7 +24,8 @@ def rebuild_entry(blk, ei, msg, sel):
             if words is None: words = [blk[i] << 8 | blk[i + 1] for i in range(info['t'], e, 2)]
             pages = words if words and isinstance(words[0], list) else [words]     # 쪽 목록이면 쪽 사이에 0x17(대기)·0x18(창 비움) — 원문 메시지 뒤 관례
             for k, pw in enumerate(pages):
-                if k: out += b'\x17\x18'
+                # ★12-15 실기: 대사(0x16) 쪽 사이엔 원본처럼 0x36(얼굴·화자) 명령을 다시 — 없으면 0x17 이 안 기다리고 넘어감(원본 연속 대사 2,4xx곳 전부 «17 18 36»)
+                if k: out += b'\x17\x18' + (last36 if blk[s] == 0x16 else b'')
                 out.append(blk[s]); q = len(out) + 1; pad = q & 1
                 out.append(pad); out += b'\0' * pad
                 # ★인자 = 글 워드 수(원본 5,970개 전부 일치). 원본 값을 남기면 나레이션(0x15)이 옛 수만큼만 읽고 나머지를 명령으로 읽어 크래시(2026-12-15 하스피 S00003)
@@ -38,6 +39,7 @@ def rebuild_entry(blk, ei, msg, sel):
             out += struct.pack('>HH', cnt, len(words)); out += struct.pack('>%dH' % len(words), *words)
         else:
             seg = bytearray(blk[s:e])
+            if kind == 'op' and blk[s] == 0x36: last36 = bytes(seg)
             if kind == 'op' and info['tgt'] is not None:
                 fix.append((len(out) + 1, info['tgt']))       # 0x02·0x03 모두 명령 바로 뒤 u32
             out += seg
