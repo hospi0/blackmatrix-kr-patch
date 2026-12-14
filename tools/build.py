@@ -22,6 +22,9 @@ PROTECT_REGIONS = (('1ST.BIN', 0x70E00, 0x72C00), ('SYSTEM.DAT', 0x80800, 0x8130
 SLOTS = list(range(304, 1744)) + list(range(112, 186)) + list(range(208, 283))
 HALF = {' ': None, '~': '～', '-': '−', '\'': '’', '"': '”', '·': '・', '…': '…', '○': '〇', '―': 'ー', '─': 'ー'}
 WIDTH = 17
+# ★실기(12-15 하스피 스샷): 대사 창 한 줄 = 들여쓰기 포함 16칸 + 끝에 닫는 부호 1칸만 매달 수 있음(원본 17워드 줄은 전부 끝이 、！ 등).
+#   넘치면 엔진이 저절로 줄을 넘겨 3줄을 넘고, 그러면 기다리지 않고 다음 쪽으로 넘어가 버린다 → 빌더에서 다시 접음(ss_wrap)
+BOX = 16; HANG = set(',，.．!！?？、。)）』」~～')
 
 
 def W(d, i): return d[i] << 8 | d[i + 1]
@@ -97,6 +100,46 @@ def cells(x):
     return len(re.sub(r'\{F10[01]\}', 'XXXXXX', re.sub(r'^(\{sp\})+', '', x)).replace('{sp}', ' '))
 
 
+def bwidth(x):
+    """창 폭으로 셀 때의 길이 — 끝의 닫는 부호 하나는 매달리므로 빼고 셈"""
+    n = cells(x); t = x.rstrip()
+    return n - 1 if t and t[-1] in HANG else n
+
+
+def _flow(lines, lead, last, keep):
+    """낱말(공백) 단위 다시 흘리기 — (줄 수, −살린 번역자 줄바꿈, 가장 긴 줄) 최소. lead = 줄마다 들여쓰기 칸"""
+    words = []; brk = set()
+    for x in lines:
+        if words: brk.add(len(words))
+        words += [w for w in x.split(' ') if w]
+    n = len(words); INF = (10 ** 9, 0, 0)
+    best = [INF] * (n + 1); best[n] = (0, 0, 0); cut = [n] * (n + 1)
+    for i in range(n - 1, -1, -1):
+        for j in range(i + 1, n + 1):
+            ln = ' '.join(words[i:j]); w = bwidth(ln) + lead
+            if w > BOX and j > i + 1: break
+            r = best[j]; c = (r[0] + 1, r[1] - (j in brk and keep), max(r[2], w))
+            if c < best[i]: best[i] = c; cut[i] = j
+    out = []; i = 0
+    while i < n:
+        out.append(' '.join(words[i:cut[i]])); i = cut[i]
+    return out
+
+
+def ss_wrap(kb, leads, nmax):
+    """줄 넘치면 다시 접음: A = 번역자 줄마다 · B = 통째로 → 쪽 수(nmax 줄/쪽) 같으면 A. 반환 (줄, 들여쓰기)"""
+    if all(bwidth(x) + l <= BOX for x, l in zip(kb, leads)):
+        return kb, leads
+    L = max(set(leads), key=leads.count) if leads else 1
+    a = []; al = []
+    for x, l in zip(kb, leads):
+        if bwidth(x) + l <= BOX: a.append(x); al.append(l); continue
+        part = _flow([x], l, False, True); a += part; al += [l] * len(part)
+    b = _flow(kb, L, True, True); bl = [L] * len(b)
+    pa, pb = -(-len(a) // nmax), -(-len(b) // nmax)
+    return (a, al) if pa <= pb else (b, bl)
+
+
 def leads_for(jb, kb):
     """줄 첫머리 {sp}(한 칸) — 원문 꼴을 따라 한글 줄 길이로 다시 계산. 창 폭 = 들여쓰기 포함 17칸
        덩어리 가운데 맞춤(모든 줄 같은 들여쓰기 = (17-가장 긴 줄)//2, 2칸 이상) → 한글 가장 긴 줄로 다시 가운데
@@ -104,10 +147,10 @@ def leads_for(jb, kb):
     jl = [lead_sp(x) for x in jb] or [1]; jn = [cells(x) for x in jb] or [0]
     kn = [cells(x) for x in kb]
     if len(set(jl)) == 1 and jl[0] >= 2 and jl[0] == max(0, (WIDTH - max(jn)) // 2):
-        L = [max(0, (WIDTH - max(kn or [0])) // 2)] * len(kb)
+        L = [max(0, (BOX - max(kn or [0])) // 2)] * len(kb)
     elif len(set(jl)) == 1: L = [jl[0]] * len(kb)
     else: L = [jl[min(i, len(jl) - 1)] for i in range(len(kb))]
-    return [max(0, min(l, WIDTH - n)) for l, n in zip(L, kn)]
+    return [max(0, min(l, BOX - bwidth(x))) for l, x in zip(L, kb)]
 
 
 def main():
@@ -138,9 +181,11 @@ def main():
                 spk = bool(re.fullmatch(r'【[^】]*】', jl[0])) and bool(re.fullmatch(r'【[^】]*】', kl[0]))
                 jb = jl[1:] if spk else jl; kb = kl[1:] if spk else kl
                 out = kl[:1] if spk else []
-                out += ['{sp}' * n + x for n, x in zip(leads_for(jb, kb), kb)]
-                body = out[1:] if spk else out
                 m = re.match(r'(\d+)줄', row[3]); nmax = int(m.group(1)) if m else 3
+                ld = leads_for(jb, kb); kb2, ld2 = ss_wrap(kb, ld, nmax)
+                if kb2 != kb: warn['창 폭 다시 접음'] += 1
+                out += ['{sp}' * n + x for n, x in zip(ld2, kb2)]
+                body = out[1:] if spk else out
                 if len(body) > nmax:                  # 쪽 나누기: 고르게(꼬리 한 줄 쪽 없음), 화자 줄은 쪽마다 되풀이
                     np_ = -(-len(body) // nmax); sz = [len(body) // np_ + (1 if i < len(body) % np_ else 0) for i in range(np_)]
                     pages = []; at = 0
@@ -149,8 +194,7 @@ def main():
                     warn['쪽 나눔'] += 1; wex['쪽'].append(row[0])
                 else:
                     words = C.encode('\n'.join(out))
-                body = kl[1:] if spk else kl
-                if any(cells(x) > WIDTH for x in body): warn['줄 폭 > 17'] += 1; wex['줄 폭'].append(row[0])
+                if any(bwidth(x) + lead_sp(x) > BOX for x in body): warn['창 폭 넘침'] += 1; wex['줄 폭'].append(row[0])
                 for key in keys:
                     ei, t = key.split(':'); msg[(int(ei), int(t, 16))] = words
             else:
