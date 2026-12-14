@@ -181,7 +181,7 @@ def main():
                 spk = bool(re.fullmatch(r'【[^】]*】', jl[0])) and bool(re.fullmatch(r'【[^】]*】', kl[0]))
                 jb = jl[1:] if spk else jl; kb = kl[1:] if spk else kl
                 out = kl[:1] if spk else []
-                m = re.match(r'(\d+)줄', row[3]); nmax = int(m.group(1)) if m else 3
+                m = re.match(r'(\d+)줄', row[3]); nmax = min(3, int(m.group(1)) if m else 3)   # ★12-15 실기: 창은 3줄 — 원본 4줄 메시지는 첫 줄이 안 기다리고 밀려 올라감 → 3줄마다 쪽
                 ld = leads_for(jb, kb); kb2, ld2 = ss_wrap(kb, ld, nmax)
                 if kb2 != kb: warn['창 폭 다시 접음'] += 1
                 out += ['{sp}' * n + x for n, x in zip(ld2, kb2)]
