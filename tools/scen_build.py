@@ -27,7 +27,9 @@ def rebuild_entry(blk, ei, msg, sel):
                 if k: out += b'\x17\x18'
                 out.append(blk[s]); q = len(out) + 1; pad = q & 1
                 out.append(pad); out += b'\0' * pad
-                out += struct.pack('>H', info['param']); out += struct.pack('>%dH' % len(pw), *pw)
+                # ★인자 = 글 워드 수(원본 5,970개 전부 일치). 원본 값을 남기면 나레이션(0x15)이 옛 수만큼만 읽고 나머지를 명령으로 읽어 크래시(2026-12-15 하스피 S00003)
+                assert info['param'] == (e - info['t']) // 2, (ei, hex(s), info['param'])
+                out += struct.pack('>H', len(pw)); out += struct.pack('>%dH' % len(pw), *pw)
         elif kind == 'sel':
             v = sel.get((ei, info['t']))
             cnt, words = v if v else (info['cnt'], [blk[i] << 8 | blk[i + 1] for i in range(info['t'], e, 2)])

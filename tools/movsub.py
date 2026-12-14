@@ -12,7 +12,7 @@ sys.path.insert(0, HERE)
 import tm1, tm1enc, tm1band
 from PIL import Image, ImageDraw, ImageFont
 
-FONT = r'C:\claude\utils\font\nanum-gothic\NanumGothicBold.ttf'
+FONT = os.environ.get('MOVSUB_FONT', r'C:\claude\utils\font\nanum-gothic\NanumGothicExtraBold.ttf')   # 12-15 굵게: 192폭 1화소 줄기가 새턴 3화소 늘림에서 줄무늬로 보여
 STYLE = {288: (13, 15, 32), 192: (11, 13, 28)}      # 화면 폭 → (글자 px, 줄 간격, 띠 높이 — 4의 배수)
 MOV = os.path.join(ROOT, 'work', 'movie')
 OUT = os.path.join(ROOT, 'work', 'movsub')
@@ -160,14 +160,29 @@ def allow(q, s, k, dt, cap):
     return m
 
 
-def render(img, disp, hgt, lines, w):
+# ★새턴 16H 재생기는 낱말(화소 2개)을 화면 3화소로 늘린다: 왼쪽 · 가운데 · 오른쪽(2026-12-15 하스피 동영상 스테이트 VDP2 VRAM 100% 대조).
+#   가운데 = 낮은 채널은 (L+R)>>1, 가운데·높은 채널은 (((L + (L&1)) & 31) + R) >> 1 → 왼쪽 채널이 31(흰색)이면 32 로 넘쳐 0 이 되어
+#   가운데 화소가 어두워짐 = 세로 줄무늬 + 채널마다 달라 빨간 점. 글자 밝기를 29 로 낮춰 31 이 안 나오게 + 굽기 뒤 gwrap 검사.
+WHITE = 232
+
+
+def gwrap(F, y0):
+    """띠(y0~) 안 왼쪽 화소(낱말 아래 16비트)의 가운데·높은 채널이 31 인 낱말 수 = 새턴에서 가운데 화소가 깨지는 곳"""
+    n = 0
+    for row in F[y0:]:
+        for v in row:
+            if (v >> 5) & 31 == 31 or (v >> 10) & 31 == 31: n += 1
+    return n
+
+
+def render(img, disp, hgt, lines, w, white=None):
     if not lines:
         return img
     px, line, band = STYLE[w]
     F = ImageFont.truetype(FONT, px); d = ImageDraw.Draw(img)
     y = hgt - band // 2 - (len(lines) - 1) * line // 2
     for ln in lines:
-        d.text((disp / 2, y), ln, font=F, anchor='mm', fill=(255, 255, 255), stroke_width=1, stroke_fill=(0, 0, 0)); y += line
+        d.text((disp / 2, y), ln, font=F, anchor='mm', fill=(white or WHITE,) * 3, stroke_width=1, stroke_fill=(0, 0, 0)); y += line
     return img
 
 
@@ -242,10 +257,10 @@ def burn(src, cues, last=None, log=print):
         if prevB is None:
             prevB = [[0] * nw for _ in range(hgt)]; prevBd = [[0] * nw for _ in range(hgt)]
         limit = int(min(buf, len(b) + allow_multi(q0, fb, k, dt, caps)))
-        tol = None; coarse = 0; use = lines
+        tol = None; coarse = 0; use = lines; white = WHITE
         while True:
             if b16:
-                img = render(Image.frombytes('RGB', (disp, hgt), tm1.to_rgb(A.frame, True)), disp, hgt, use, disp); px = img.load()
+                img = render(Image.frombytes('RGB', (disp, hgt), tm1.to_rgb(A.frame, True)), disp, hgt, use, disp, white); px = img.load()
                 tg = [[([px[2 * x, y][0] >> 3, px[2 * x + 1, y][0] >> 3], [px[2 * x, y][1] >> 3, px[2 * x + 1, y][1] >> 3],
                         [px[2 * x, y][2] >> 3, px[2 * x + 1, y][2] >> 3]) for x in range(nw)] for y in range(hgt)]
                 E = tm1band.BandEnc(A.tab, A.key[0], True, fr.bw, fr.bt, y0, tol, coarse)
@@ -259,8 +274,14 @@ def burn(src, cues, last=None, log=print):
             rows = fr.rows[:y0] + bops
             cbits = [] if fr.key else fr.cbits[:y0 >> 2] + bcb
             nb = tm1enc.rebuild(fr, rows, cbits, E.cdict)
-            if len(nb) <= limit and not getattr(E, 'oob', 0):     # 범위 밖(새턴 색 잡음)도 넘침처럼 다음 단계로
+            wr = 0
+            if b16 and len(nb) <= limit:
+                T = tm1.Decoder(); T.frame = copy.deepcopy(B.frame) if B.frame else None; T.key = B.key; T.tab = B.tab
+                T.w, T.h, T.b16 = B.w, B.h, B.b16; wr = max(0, gwrap(T.decode(nb), y0) - gwrap(A.frame, y0))   # 원본에 원래 있던 건 빼고
+            if len(nb) <= limit and not getattr(E, 'oob', 0) and not wr:     # 범위 밖(새턴 색 잡음)·가운데 화소 넘침도 넘침처럼 다음 단계로
                 break
+            if wr and white > 160:                                     # 가운데 화소 넘침 = 바탕 얼리지 말고 이 프레임 글자만 조금 어둡게
+                white -= 16; continue
             # 넘치면 띠 바탕을 앞 프레임에 더 많이 맡김(허용 오차 ↑ → 256 = 띠 전체 그대로). ⛔자막 빼기 금지 — 깜빡임(2026-10-27 하스피 R12M40)
             if E.tol < 256:
                 if E.tol <= 16 < min(256, E.tol * 2): dropped += 1   # «바탕 얼림»(허용 오차 16 넘김) 들어간 프레임 수(변수 이름은 예전 그대로)
@@ -271,7 +292,7 @@ def burn(src, cues, last=None, log=print):
                 over += len(nb) > limit; break
             else:
                 raise SystemExit('⛔ %s 프레임 %d: %d B > 버퍼 %d' % (src, k, len(nb), buf))
-        oob += getattr(E, 'oob', 0)
+        oob += getattr(E, 'oob', 0) + (wr if b16 else 0)
         B.decode(nb)
         assert all((B.frame[y][x] ^ A.frame[y][x]) & 0x7FFFFFFF == 0 and (b16 or B.dframe[y][x] == A.dframe[y][x])
                    for y in range(y0) for x in range(nw)), (src, k, '위쪽 불일치')

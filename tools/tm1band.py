@@ -81,13 +81,13 @@ class BandEnc:
             e = 0
             for (c, l) in g:
                 val = v[c][l] + H[c][l] + d
-                if val < 0 or val > mx:
+                if val < 0 or val > (mx - 1 if self.b16 and l == 0 and c < 2 else mx):   # ★새턴 16H: 왼쪽 화소 R·G = 31 이면 가운데 화소 넘침(12-15)
                     return None
                 e += (tg[c][l] - val) ** 2
             if nv is not None:
                 l = g[0][1]
                 base = [nv[c][l] + H[c][l] + d for c in range(3)]
-                lo, hi = -min(base), mx - max(base)
+                lo, hi = -min(base), (mx - (1 if self.b16 and l == 0 else 0)) - max(base)
                 if lo > hi or not any(lo <= q <= hi for q in self.yvals):
                     return None
             return e
@@ -143,7 +143,7 @@ class BandEnc:
             for bs in bases:
                 nxt = set()
                 for sh in reach:
-                    lo, hi = -(min(bs) + sh), mx - (max(bs) + sh)
+                    lo, hi = -(min(bs) + sh), (mx - (1 if self.b16 and l == 0 else 0)) - (max(bs) + sh)
                     for v in self.yvals:
                         if lo <= v <= hi:
                             nxt.add(sh + v)
