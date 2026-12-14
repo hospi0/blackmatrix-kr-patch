@@ -1,0 +1,76 @@
+# -*- coding: utf-8 -*-
+r"""사운드 모드 곡명 (2026-12-14 밤) — 글꼴 칸 1792~2041(SYSTEM.DAT 0x2E000 + 번호×24, 12행 u16 1비트, 왼쪽 12열)
+  곡마다 10칸(120×12) 연속 글자 그림. 일본어 17곡만 바꿈(data/trans/gfx_ko.tsv «곡명» 줄), 영어 곡명은 그대로
+  글꼴 = 갈무리11 BDF(원문처럼 가는 1px 도트) · 세로 가운데 · 왼쪽 맞춤(원문 첫 열)
+  BLACK/MATRIX真愛のテーマ(1872) = 영어 부분 원본 화소 남기고 뒤에 한글
+  python tools/gfx_song.py → 미리보기 work/check/그림미리보기_곡명.png · apply(sd) 는 build.py 에서(SYSTEM.DAT 바이트에 씀)"""
+import os, sys, re, struct
+import numpy as np
+HERE = os.path.dirname(os.path.abspath(__file__)); ROOT = os.path.dirname(HERE); sys.path.insert(0, HERE)
+import gfx_sprite
+from PIL import Image
+DISC = os.path.join(ROOT, 'work', 'disc1'); FONT_OFF = 0x2E000; CELLS = 10
+
+
+def songs():
+    out = []
+    for l in open(os.path.join(ROOT, 'data', 'trans', 'gfx_ko.tsv'), encoding='utf-8').read().splitlines()[1:]:
+        c = l.split('\t')
+        if c[0] != '곡명': continue
+        k = int(re.search(r'(\d{4})', c[1]).group(1)); out.append((k, c[3], c[4]))
+    return out
+
+
+def read_strip(sd, k):
+    a = np.zeros((12, 12 * CELLS), bool)
+    for c in range(CELLS):
+        for r in range(12):
+            bits = struct.unpack_from('>H', sd, FONT_OFF + (k + c) * 24 + r * 2)[0]
+            for x in range(12): a[r, c * 12 + x] = bits >> (15 - x) & 1
+    return a
+
+
+def write_strip(sd, k, a):
+    for c in range(CELLS):
+        for r in range(12):
+            v = 0
+            for x in range(12):
+                if a[r, c * 12 + x]: v |= 1 << (15 - x)
+            struct.pack_into('>H', sd, FONT_OFF + (k + c) * 24 + r * 2, v)
+
+
+def make(sd, k, jp, ko):
+    org = read_strip(sd, k); out = np.zeros_like(org)
+    cols = np.where(org.any(0))[0]; x0 = cols[0] if len(cols) else 0
+    if ko.startswith('BLACK/MATRIX'):                                   # 영어 부분 원본 화소 그대로 → 뒤 한글
+        gaps = [x for x in range(50, 80) if not org[:, x].any()]; cut = min(gaps, key=lambda x: abs(x - 63)) if gaps else 63   # 真 시작 열 근처 빈 열
+        out[:, :cut] = org[:, :cut]; x0 = cut + 1; ko = ko[len('BLACK/MATRIX'):].strip()
+    m = gfx_sprite.text_mask(ko, 'Galmuri11', False, gap=2, space=8)
+    if x0 + m.shape[1] > 12 * CELLS: m = gfx_sprite.text_mask(ko, 'Galmuri11', False, gap=1, space=3)   # 넘치면 간격만 좁힘
+    h, w = m.shape
+    if x0 + w > 12 * CELLS: raise ValueError('곡명 %r %dpx > %d' % (ko, x0 + w, 12 * CELLS))
+    y = (12 - h) // 2; out[y:y + h, x0:x0 + w] |= m
+    return org, out
+
+
+def apply(sd):
+    n = 0
+    for k, jp, ko in songs():
+        _, out = make(sd, k, jp, ko); write_strip(sd, k, out); n += 1
+    return n
+
+
+def main():
+    sys.stdout.reconfigure(encoding='utf-8')
+    sd = bytearray(open(os.path.join(DISC, 'SYSTEM.DAT'), 'rb').read()); S = 4; rows = []
+    for k, jp, ko in songs():
+        org, out = make(sd, k, jp, ko); rows.append((org, out)); print(k, jp, '→', ko)
+    im = Image.new('L', ((120 * 2 + 20) * S, len(rows) * 16 * S), 30)
+    for i, (o, n) in enumerate(rows):
+        for j, a in enumerate((o, n)):
+            im.paste(Image.fromarray((a * 255).astype(np.uint8)).resize((120 * S, 12 * S), Image.NEAREST), (j * (120 + 20) * S, i * 16 * S))
+    out = os.path.join(ROOT, 'work', 'check', '그림미리보기_곡명.png'); im.save(out); print('→', out)
+
+
+if __name__ == '__main__':
+    main()
