@@ -24,6 +24,7 @@ HALF = {' ': None, '~': '～', '-': '−', '\'': '’', '"': '”', '·': '・',
 WIDTH = 17
 # ★실기(12-15 하스피 스샷): 대사 창 한 줄 = 들여쓰기 포함 16칸 + 끝에 닫는 부호 1칸만 매달 수 있음(원본 17워드 줄은 전부 끝이 、！ 등).
 #   넘치면 엔진이 저절로 줄을 넘겨 3줄을 넘고, 그러면 기다리지 않고 다음 쪽으로 넘어가 버린다 → 빌더에서 다시 접음(ss_wrap)
+PAGED = []
 BOX = 16; HANG = set(',，.．!！?？、。)）』」~～')
 
 
@@ -181,7 +182,7 @@ def main():
                 spk = bool(re.fullmatch(r'【[^】]*】', jl[0])) and bool(re.fullmatch(r'【[^】]*】', kl[0]))
                 jb = jl[1:] if spk else jl; kb = kl[1:] if spk else kl
                 out = kl[:1] if spk else []
-                m = re.match(r'(\d+)줄', row[3]); nmax = min(3, int(m.group(1)) if m else 3)   # ★12-15 실기: 창은 3줄 — 원본 4줄 메시지는 첫 줄이 안 기다리고 밀려 올라감 → 3줄마다 쪽
+                m = re.match(r'(\d+)줄', row[3]); nmax = int(m.group(1)) if m else 3   # 원본 줄 수 그대로(원본 4·5줄 대사는 원본처럼 한 메시지 — 12-15 하스피 «음성 대사랑 안 맞을 위험», 3줄 제한 되돌림)
                 ld = leads_for(jb, kb); kb2, ld2 = ss_wrap(kb, ld, nmax)
                 if kb2 != kb: warn['창 폭 다시 접음'] += 1
                 out += ['{sp}' * n + x for n, x in zip(ld2, kb2)]
@@ -191,7 +192,7 @@ def main():
                     pages = []; at = 0
                     for z in sz: pages.append((out[:1] if spk else []) + body[at:at + z]); at += z
                     words = [C.encode('\n'.join(pg)) for pg in pages]
-                    warn['쪽 나눔'] += 1; wex['쪽'].append(row[0])
+                    warn['쪽 나눔'] += 1; wex['쪽'].append(row[0]); PAGED.append(row[0])
                 else:
                     words = C.encode('\n'.join(out))
                 if any(bwidth(x) + lead_sp(x) > BOX for x in body): warn['창 폭 넘침'] += 1; wex['줄 폭'].append(row[0])
