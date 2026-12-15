@@ -38,20 +38,24 @@ def parse_ko(ko):
     return m.group(1), m.group(2), m.group(3), m.group(4)
 
 
-def glyph_mask(text, h, w=None, squash_min=0.55, cov=False):
+SMALL_FONT = r'C:\claude\utils\font\nanum-gothic\NanumGothicBold.ttf'   # ★12-15 하스피 «저해상도라 알아보기 힘들어»: 작은 글(전투 N·승리 조건)은 굵은 고딕
+
+
+def glyph_mask(text, h, w=None, squash_min=0.55, cov=False, font=None):
     """글을 잉크 높이 h 로 그린 bool 배열 — 폭 w 넘으면 가로로 눌러 맞춤(최소 squash_min 배), 그래도 넘치면 높이를 줄임"""
-    size = G.fit_size(FONT, h)
+    FNT = font or FONT
+    size = G.fit_size(FNT, h)
     while True:
-        f = ImageFont.truetype(FONT, size * SS)
+        f = ImageFont.truetype(FNT, size * SS)
         im = Image.new('L', (len(text) * size * SS * 2 + 40, size * SS * 3), 0)
-        ImageDraw.Draw(im).text((10, size * SS), text, font=f, fill=255, stroke_width=SS // 2, stroke_fill=255)
+        ImageDraw.Draw(im).text((10, size * SS), text, font=f, fill=255, stroke_width=SS // 4, stroke_fill=255)   # 12-15 하스피 «조금 덜 두껍게»: SS//2 → SS//4
         a = np.array(im); ys, xs = np.where(a > 0); a = a[ys.min():ys.max() + 1, xs.min():xs.max() + 1]
         th, tw = a.shape[0] / SS, a.shape[1] / SS
         sx = 1.0 if (w is None or tw <= w) else w / tw
         if sx >= squash_min or size <= 8:
             ow = max(1, int(round(tw * sx))); oh = max(1, int(round(th)))
             r = np.array(Image.fromarray(a).resize((ow, oh), Image.BOX))
-            return r / 255.0 if cov else r >= 128
+            return r / 255.0                     # ★12-15: 늘 덮임 비율(가장자리 섞음용) — 글자 = ≥0.5
         size -= 1
 
 
@@ -62,6 +66,28 @@ class Card:
         self.a = self.S.img[:240, :320].astype(int)
         S = self.S
         self.rgb = np.array([[(p & 31) << 3, (p >> 5 & 31) << 3, (p >> 10 & 31) << 3] for p in S.pal], np.uint8)
+
+    WHITE = {0: 248, 1: 248, 2: 240, 3: 240}     # ★실행 중 글자 묶음 색(카드탈출_1215 스테이트 CRAM 뱅크1): 단계 0~15 모두 이 흰색
+
+    def aa_put(self, out, py, px, cov, base, k_of, g):
+        """cov ≥0.5 = 글자 번호(base+단계) · 0.12~0.5 = 가장자리: «흰 글자×cov + 그 자리 배경» 에 가장 가까운 배경 색 번호(0~191)"""
+        h, w = cov.shape; py = max(0, min(py, 240 - h)); px = max(0, min(px, 320 - w))
+        reg = out[py:py + h, px:px + w]; text = cov >= 0.5; edge = (cov >= 0.12) & ~text & (reg < 192)
+        k = k_of(py, px, h, w); reg[text] = (base + k)[text]
+        if edge.any():
+            wc = self.WHITE[g]; bg = self.rgb[reg[edge]].astype(float); c = cov[edge][:, None]
+            tgt = c * wc + (1 - c) * bg; pal = self.rgb[self.bgidx].astype(float)
+            reg[edge] = self.bgidx[((tgt[:, None, :] - pal[None]) ** 2).sum(2).argmin(1)]
+        if not hasattr(self, 'T'): self.T = np.zeros((240, 320), bool)
+        self.T[py:py + h, px:px + w] |= cov >= 0.12
+
+    def shadow(self, out):
+        """원문처럼 글자 오른쪽 아래 1px 어두운 그림자(배경 색 번호 중 «그 자리 색×0.5» 에 가장 가까운 것)"""
+        if not hasattr(self, 'T'): return
+        T = self.T; sh = np.zeros_like(T); sh[1:, 1:] |= T[:-1, :-1]; sh[1:, :] |= T[:-1, :]; sh &= ~T & (out < 192)
+        if sh.any():
+            bg = self.rgb[out[sh]].astype(float) * 0.45; pal = self.rgb[self.bgidx].astype(float)
+            out[sh] = self.bgidx[((bg[:, None, :] - pal[None]) ** 2).sum(2).argmin(1)]
 
     def groups(self):
         return [((self.a >= 192 + 16 * g) & (self.a < 208 + 16 * g)) for g in range(4)]
@@ -101,10 +127,11 @@ class Card:
         mk = glyph_mask(small, (sys_.max() - sys_.min() + 1) * 0.9, None); place.append((sys_.max() - mk.shape[0] + 1, sx0, mk))
         for (ly0, ly1, lx0, lx1), t, hr in zip(lines[1:], (title, '승리 조건:', cond), (0.72, 0.8, 0.8)):
             mk = glyph_mask(t, (ly1 - ly0 + 1) * hr, lx1 - lx0 + 8); place.append((ly0 + (ly1 - ly0 + 1 - mk.shape[0]) // 2, lx0, mk))
+        self.bgidx = used[used < 192] if (used < 192).sum() > 8 else used
+        kof = lambda py, px, h, w: np.abs(bglum[py:py + h, px:px + w][..., None] - ramp[None, None, :]).argmin(2)
         for py, px, mk in place:
-            h, w = mk.shape; py = max(0, min(py, 240 - h)); px = max(0, min(px, 320 - w))
-            reg = out[py:py + h, px:px + w]; Lr = bglum[py:py + h, px:px + w]
-            kk = np.abs(Lr[..., None] - ramp[None, None, :]).argmin(2); reg[mk] = (240 + kk)[mk]
+            self.aa_put(out, py, px, mk, 240, kof, 3)
+        self.shadow(out)
         img = self.S.img.copy(); img[:240, :320] = out
         return img
 
@@ -123,7 +150,7 @@ class Card:
         rgb = self.rgb[a.clip(0, 255)].copy(); rgb[erase] = 0
         mask = erase.astype(np.uint8)
         fill = cv2.inpaint(rgb, mask, 4, cv2.INPAINT_TELEA)
-        used = np.unique(a[~erase]); used = used[used < 192]
+        used = np.unique(a[~erase]); used = used[used < 192]; self.bgidx = used
         pr = self.rgb[used].astype(int)
         d = ((fill[erase][:, None, :].astype(int) - pr[None]) ** 2).sum(2)
         out = a.copy(); out[erase] = used[d.argmin(1)]
@@ -167,7 +194,7 @@ class Card:
         for g, t, (y0, y1, x0, x1), how in draws:
             H, Wd = y1 - y0 + 1, x1 - x0 + 1
             if how == 'lab':
-                mk = glyph_mask(t, H * 0.95, Wd); place = [(y0 + (H - mk.shape[0]) // 2, x0 + (Wd - mk.shape[1]) // 2, mk)]
+                mk = glyph_mask(t, H * 0.95, Wd, font=SMALL_FONT); place = [(y0 + (H - mk.shape[0]) // 2, x0 + (Wd - mk.shape[1]) // 2, mk)]
             elif how == 'title':
                 # 제목 = 카드 공통 제목 자리(가로 15~max(원문 끝,200) · 세로 원문 가운데 ±) 에서 «가» 높이 22px 한 줄 우선
                 # (가로 0.6배까지 눌러), 안 되면 두 줄(줄당 18px), 그래도 넘치면 크기를 줄임 — 카드마다 제목 크기가 비슷하게(하스피 «싸구려 이미지 크기 왜이래»)
@@ -200,13 +227,12 @@ class Card:
             elif how == 'left':
                 mk = glyph_mask(t, H * 0.92, Wd + 6); place = [(y0 + (H - mk.shape[0]), x0, mk)]
             else:
-                mk = glyph_mask(t, H * 0.9, None); place = [(y1 - mk.shape[0] + 1, x1 - mk.shape[1] + 1, mk)]
+                mk = glyph_mask(t, H * 0.9, None, font=SMALL_FONT); place = [(y1 - mk.shape[0] + 1, x1 - mk.shape[1] + 1, mk)]
             ramp = maps[g]
+            kof = lambda py, px, h, w, ramp=ramp: np.abs(bglum[py:py + h, px:px + w][..., None] - ramp[None, None, :]).argmin(2)
             for py, px, mk in place:
-                h, w = mk.shape; py = max(0, min(py, 240 - h)); px = max(0, min(px, 320 - w))
-                reg = out[py:py + h, px:px + w]; L = bglum[py:py + h, px:px + w]
-                k = np.abs(L[..., None] - ramp[None, None, :]).argmin(2)
-                reg[mk] = (192 + 16 * g + k)[mk]
+                self.aa_put(out, py, px, mk, 192 + 16 * g, kof, g)
+        self.shadow(out)
         img = self.S.img.copy(); img[:240, :320] = out
         return img
 
@@ -319,7 +345,9 @@ def glyph_mask_f(font, text, h, w, cov=False):
         return gfx_sprite.text_mask(text, font[4:], True)
     global FONT
     old = FONT; FONT = font
-    try: return glyph_mask(text, h, w, cov=cov)
+    try:
+        r = glyph_mask(text, h, w)
+        return r if cov else r >= 0.5                                   # 결과·순위 화면은 예전처럼(cov 요청 때만 비율)
     finally: FONT = old
 
 
