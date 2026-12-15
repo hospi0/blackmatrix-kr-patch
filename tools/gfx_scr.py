@@ -87,7 +87,9 @@ class Screen:
         head = bytearray(m[s:s + self.sec[0][0] - s])
         sec0 = m[self.sec[0][0]:self.sec[0][0] + 0x10] + struct.pack('>4096H', *mp.reshape(-1))
         sec1 = m[self.sec[1][0]:self.sec[1][0] + 0x10] + b''.join(cells)
-        sec2 = m[self.sec[2][0]:self.sec[2][0] + self.sec[2][1]]
+        sec2 = bytearray(m[self.sec[2][0]:self.sec[2][0] + self.sec[2][1]])
+        struct.pack_into('>256H', sec2, 0x10, *(int(v) for v in self.pal))       # 안 바꿨으면 원본 그대로(전투 카드만 글자 색을 다시 짬)
+        sec2 = bytes(sec2)
         sec3 = bytes(2 * n)
         assert not any(m[self.sec[3][0]:self.sec[3][0] + self.sec[3][1]]) and self.sec[3][1] == 2 * len(self.cells)
         body = bytearray(head); pos = []

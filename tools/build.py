@@ -16,7 +16,7 @@ r"""Black/Matrix 새턴 한글 빌더 (2026-12-14, 하스피 «새턴 적재기 
 import os, sys, re, glob, struct, collections
 HERE = os.path.dirname(os.path.abspath(__file__)); ROOT = os.path.dirname(HERE); sys.path.insert(0, HERE)
 import gfx_minigame
-import psi, scen, fontmap, kfont, scen_build, extract_psi, extract_tsv, extract_param_tsv as XP, menu_text, gfx_sprite, gfx_scr, gfx_card, gfx_song
+import psi, scen, fontmap, kfont, scen_build, extract_psi, extract_tsv, extract_param_tsv as XP, menu_text, gfx_sprite, gfx_scr, gfx_card, card_fade, gfx_song
 DISC = os.path.join(ROOT, 'work', 'disc1'); OUT = os.path.join(ROOT, 'work', 'build')
 FONT_OFF = 0x2E000; SONG = range(1792, 2042)
 PROTECT_REGIONS = (('1ST.BIN', 0x70E00, 0x72C00), ('SYSTEM.DAT', 0x80800, 0x81300), ('CHAR.DAT', 0x10000, 0x10400))
@@ -247,7 +247,7 @@ def main():
         assert k not in prot and k not in SONG
         sd[FONT_OFF + k * 24:FONT_OFF + k * 24 + 24] = kfont.glyph_bytes(c)
     # ── 그림(12-14 밤): 스프라이트 SCL4 · 화면 SCR · 전투 카드·결과·순위 · 곡명 글꼴 칸
-    ng = gfx_sprite.apply(files); ns = gfx_scr.apply(files); nc = gfx_card.apply(files); nso = gfx_song.apply(sd); nmg = gfx_minigame.apply(files)
+    ng = gfx_sprite.apply(files); ns = gfx_scr.apply(files); nc = gfx_card.apply(files); card_fade.apply(fb); nso = gfx_song.apply(sd); nmg = gfx_minigame.apply(files)
     rep.append('그림: 스프라이트 %d · 화면 %d · 카드·결과 %d · 곡명 %d' % (ng, ns, nc, nso))
     # ── 대본 다시 짜기 + 다시 풀기
     if bad:

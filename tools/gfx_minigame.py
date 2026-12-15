@@ -19,8 +19,34 @@ def make(d, o, w, h, text):
     raise SystemExit('⛔ %s 안 들어감' % text)
 
 
+# ★12-15 전 묶음 훑어 찾은 빠진 글자: «：数値選択»·«：決定»(세로 명암 글자, 콜론은 그대로) · 점수판 80×24 의 «匹»·«回»(한 칸 8×7)
+GRAD = [(0x59964, 64, 16, 5, '숫자 선택'), (0x59b64, 40, 16, 5, '결정')]
+SCORE = (0x75240, 80, 24, [((1, 8), '번'), ((14, 21), '번')])            # (글자 행 범위), 열 68~77
+
+
+def make_grad(d, o, w, h, x0, text):
+    px = GS.W4(d, o, w, h); r = px.copy(); r[:, x0:] = 0; ink, ol = GS.outline(GS.text_mask(text, 'Galmuri11', True))
+    th, tw = ink.shape; xs = np.where((px[:, x0:] != 0).any(0))[0] + x0
+    x = min(max(x0, int(round((xs[0] + xs[-1] + 1 - tw) / 2))), w - tw); y = (h - th) // 2 + 1
+    row = [int(np.bincount(v[(v != 0) & (v != 15)]).argmax()) if ((v != 0) & (v != 15)).any() else 2 for v in px]   # 행마다 원본 글자 색(위 밝음 → 아래 어두움)
+    reg = r[y:y + th, x:x + tw]; reg[ol] = 15; reg[ink] = np.repeat(np.array(row[y:y + th])[:, None], tw, 1)[ink]
+    return px, r
+
+
+def make_score(d):
+    o, w, h, L = SCORE; px = GS.W4(d, o, w, h); r = px.copy()
+    for (y0, y1), t in L:
+        m = GS.text_mask(t, 'Galmuri7', False); th, tw = m.shape
+        r[y0 - 1 if y0 > 1 else y0:y1, 69:76] = 1
+        yy = y0 + (y1 - y0 - th) // 2; xx = 69 + (7 - tw) // 2; r[yy:yy + th, xx:xx + tw][m] = 2
+    return px, r
+
+
 def apply(files):
     d = files['MINIGAME.DAT']; n = 0
+    for o, w, h, x0, t in GRAD:
+        _, r = make_grad(d, o, w, h, x0, t); d[o:o + w * h // 2] = GS.pack4(r); n += 1
+    _, r = make_score(d); d[SCORE[0]:SCORE[0] + r.size // 2] = GS.pack4(r); n += 1
     for offs, w, h, text in JOBS:
         first = bytes(d[offs[0]:offs[0] + w * h // 2])
         for o in offs:

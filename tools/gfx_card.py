@@ -59,9 +59,39 @@ def glyph_mask(text, h, w=None, squash_min=0.55, cov=False, font=None):
         size -= 1
 
 
+_PLATE = {}
+
+
+def clean_plate(files):
+    """★12-15 하스피 «원본판은 하나»: GRAPHIC 카드 41장은 글자 밖 배경 화소(색 번호)가 완전히 같음 → 장마다 안 가린 화소를 모아 깨끗한 판 하나.
+    모든 장에서 글자인 화소(약 3천: 第·章·밑줄·勝利条件)는 원문 글자 초기 색(=그 자리 배경 색, 실행 중 흰색으로 밝아짐)의 장 평균에 가장 가까운 배경 색"""
+    if 'p' in _PLATE: return _PLATE['p']
+    cs = [Card(files, f, o) for f, o, _ in card_list() if f == 'GRAPHIC.DAT' and not (o == 0xC32000 or o >= 0xCF8000)]
+    A = np.stack([c.a for c in cs]); t = A >= 192; ref = np.where(t, -1, A).max(0)
+    assert ((A == ref) | t).all() and len({tuple(c.S.pal[:192]) for c in cs}) == 1, '배경이 다른 카드가 섞임'
+    h = ref < 0; used = np.unique(ref[~h]); pal = cs[0].rgb[used].astype(float)
+    mean = np.stack([c.rgb[c.a][h] for c in cs]).astype(float).mean(0)
+    ref[h] = used[((mean[:, None] - pal[None]) ** 2).sum(2).argmin(1)]
+    _PLATE['p'] = ref, tuple(cs[0].S.pal[:192]); return _PLATE['p']
+
+
+def _quant(px, n):
+    """5비트 색 px → 대표 색 ≤ n 개(정수) · (대표 색, 화소별 번호, 제곱 오차 합)"""
+    u, inv, cnt = np.unique(px.astype(int), axis=0, return_inverse=True, return_counts=True); inv = inv.reshape(-1); u = u.astype(float)
+    cen = [np.average(u, axis=0, weights=cnt)]
+    while len(cen) < min(n, len(u)):
+        d = ((u[:, None] - np.array(cen)[None]) ** 2).sum(2).min(1) * cnt; cen.append(u[d.argmax()])
+    cen = np.array(cen)
+    for _ in range(12):
+        lab = ((u[:, None] - cen[None]) ** 2).sum(2).argmin(1)
+        cen = np.array([np.average(u[lab == j], axis=0, weights=cnt[lab == j]) if (lab == j).any() else cen[j] for j in range(len(cen))])
+    cen = np.round(cen); d = ((u[:, None] - cen[None]) ** 2).sum(2); lab = d.argmin(1)
+    return cen, lab[inv], float((d.min(1) * cnt).sum())
+
+
 class Card:
     def __init__(self, files, fn, off):
-        self.fn, self.off = fn, off
+        self.fn, self.off, self.files = fn, off, files
         self.S = G.load_entry(files, fn, off)
         self.a = self.S.img[:240, :320].astype(int)
         S = self.S
@@ -70,24 +100,44 @@ class Card:
     WHITE = {0: 248, 1: 248, 2: 240, 3: 240}     # ★실행 중 글자 묶음 색(카드탈출_1215 스테이트 CRAM 뱅크1): 단계 0~15 모두 이 흰색
 
     def aa_put(self, out, py, px, cov, base, k_of, g):
-        """cov ≥0.5 = 글자 번호(base+단계) · 0.12~0.5 = 가장자리: «흰 글자×cov + 그 자리 배경» 에 가장 가까운 배경 색 번호(0~191)"""
+        """그릴 글의 덮임 비율만 모아 둠(묶음 0 장 번호·1 제목·2 조건·3 빨개지는 글자 — 게임이 16칸씩 따로 밝힘) → fade_colors 가 한꺼번에 색을 짬"""
         h, w = cov.shape; py = max(0, min(py, 240 - h)); px = max(0, min(px, 320 - w))
-        reg = out[py:py + h, px:px + w]; text = cov >= 0.5; edge = (cov >= 0.12) & ~text & (reg < 192)
-        k = k_of(py, px, h, w); reg[text] = (base + k)[text]
-        if edge.any():
-            wc = self.WHITE[g]; bg = self.rgb[reg[edge]].astype(float); c = cov[edge][:, None]
-            tgt = c * wc + (1 - c) * bg; pal = self.rgb[self.bgidx].astype(float)
-            reg[edge] = self.bgidx[((tgt[:, None, :] - pal[None]) ** 2).sum(2).argmin(1)]
-        if not hasattr(self, 'T'): self.T = np.zeros((240, 320), bool)
-        self.T[py:py + h, px:px + w] |= cov >= 0.12
+        if not hasattr(self, 'cov'): self.cov = np.zeros((4, 240, 320))
+        r = self.cov[g][py:py + h, px:px + w]; np.maximum(r, cov, out=r)
 
-    def shadow(self, out):
-        """원문처럼 글자 오른쪽 아래 1px 어두운 그림자(배경 색 번호 중 «그 자리 색×0.5» 에 가장 가까운 것)"""
-        if not hasattr(self, 'T'): return
-        T = self.T; sh = np.zeros_like(T); sh[1:, 1:] |= T[:-1, :-1]; sh[1:, :] |= T[:-1, :]; sh &= ~T & (out < 192)
-        if sh.any():
-            bg = self.rgb[out[sh]].astype(float) * 0.45; pal = self.rgb[self.bgidx].astype(float)
-            out[sh] = self.bgidx[((bg[:, None, :] - pal[None]) ** 2).sum(2).argmin(1)]
+    def fade_colors(self, out0, banks):
+        """★12-15 하스피 «가장자리도 같이 떠오르게»: 글자·가장자리·그림자를 모두 글자 색 칸(실행 중 밝아지는 칸)으로 — 초기 색 = 깨끗한 판의 그 자리 색.
+        banks = {절반: (시작 칸, 끝 칸)}. 몸통 = bit15 켜진 칸(→흰색) · bit15 끈 칸은 번호 & 3 으로 0 = 1/4, 1 = 3/8, 3 = 1/2(가장자리), 2 = 그림자(→검정) — tools/card_fade.py 와 짝"""
+        rgb5 = self.rgb[out0].astype(float) / 8; out = out0.copy(); pal = self.S.pal.copy()
+        anyc = self.cov.max(0); T = anyc >= 0.12
+        for hf, (lo, hi) in banks.items():
+            c = self.cov[hf]; own = (c >= 0.12) & (c >= anyc) & (self.cov[:hf] < c[None]).all(0); t = own.copy(); sh = np.zeros_like(t)
+            sh[1:, 1:] |= t[:-1, :-1]; sh[1:, :] |= t[:-1, :]; sh &= ~T & (out == out0)
+            cls = {'b': own & (c >= 0.5), 0: own & (c < 0.31), 1: own & (c >= 0.31) & (c < 0.44), 3: own & (c >= 0.44) & (c < 0.5), 2: sh}
+            cls = {k: m for k, m in cls.items() if m.any()}; n = {k: 1 for k in cls}; fit = {k: _quant(rgb5[m], 1) for k, m in cls.items()}
+            cap = {k: (hi - lo if k == 'b' else (hi - lo) // 4) for k in cls}
+            while sum(n.values()) < hi - lo:                                   # 칸을 오차가 가장 큰 쪽에 하나씩
+                cand = [k for k in cls if n[k] < cap[k] and fit[k][2] > 0]
+                if not cand: break
+                k = max(cand, key=lambda k: fit[k][2]); n[k] += 1; fit[k] = _quant(rgb5[cls[k]], n[k])
+            free = list(range(lo, hi)); slot = {}
+            for k in cls:
+                if k != 'b': slot[k] = [i for i in free if i & 3 == k][:n[k]]
+            used = {i for v in slot.values() for i in v}; slot['b'] = [i for i in free if i not in used][:n.get('b', 0)]
+            for k, m in cls.items():
+                cen, lab, _ = fit[k]; assert len(slot[k]) >= len(cen)
+                for i, q in zip(slot[k], cen): pal[i] = int(q[0]) | int(q[1]) << 5 | int(q[2]) << 10 | (0x8000 if k == 'b' else 0)
+                out[m] = np.array(slot[k])[lab]
+        self.S.pal = pal; self.rgb = np.array([[(p & 31) << 3, (p >> 5 & 31) << 3, (p >> 10 & 31) << 3] for p in pal], np.uint8)
+        return out
+
+    def clean(self, text):
+        """글자 없는 배경 색 번호(240×320) — 공통 판이면 그것, 아니면(0xC32000 벌 9장·CHAR) 원문 글자 초기 색에 가장 가까운 배경 색"""
+        if self.fn == 'GRAPHIC.DAT':
+            p, pal = clean_plate(self.files)
+            if tuple(self.S.pal[:192]) == pal and (p == self.a)[~text].all(): return p.copy()
+        out = self.a.copy(); used = np.unique(out[~text]); pr = self.rgb[used].astype(float); c = self.rgb[out[text]].astype(float)
+        out[text] = used[((c[:, None] - pr[None]) ** 2).sum(2).argmin(1)]; return out
 
     def groups(self):
         return [((self.a >= 192 + 16 * g) & (self.a < 208 + 16 * g)) for g in range(4)]
@@ -105,17 +155,7 @@ class Card:
         """CHAR.DAT 0xFC000: 배경도 192~255 를 쓰고 글자는 묶음 3(240~255)만 — 줄 단위(머리 큰/작은 · 제목 · 승리 조건: · 내용)"""
         big, small, title, cond = parse_ko(ko)
         a = self.a; text = a >= 240
-        erase = cv2.dilate(text.astype(np.uint8), np.ones((3, 3), np.uint8)).astype(bool)
-        rgb = self.rgb[a].copy(); rgb[erase] = 0
-        fill = cv2.inpaint(rgb, erase.astype(np.uint8), 4, cv2.INPAINT_TELEA)
-        used = np.unique(a[~erase]); used = used[used < 240]; pr = self.rgb[used].astype(int)
-        d = ((fill[erase][:, None, :].astype(int) - pr[None]) ** 2).sum(2)
-        out = a.copy(); out[erase] = used[d.argmin(1)]
-        lum = lambda x: 0.3 * x[..., 0] + 0.59 * x[..., 1] + 0.11 * x[..., 2]
-        bglum = lum(self.rgb[out].astype(float))
-        k = a[text] - 240; L = lum(fill[text].astype(float))
-        med = np.array([np.median(L[k == j]) if (k == j).sum() > 3 else np.nan for j in range(16)]); ok = ~np.isnan(med)
-        ramp = np.interp(np.arange(16), np.where(ok)[0], med[ok])
+        out = self.clean(text); out0 = out.copy(); used = np.unique(out0)
         lines = G.ink_lines(np.where(text, 1, 0), 0)
         if len(lines) != 4: raise ValueError('CHAR 카드 줄 %d' % len(lines))
         (y0, y1, x0, x1) = lines[0]
@@ -127,11 +167,10 @@ class Card:
         mk = glyph_mask(small, (sys_.max() - sys_.min() + 1) * 0.9, None); place.append((sys_.max() - mk.shape[0] + 1, sx0, mk))
         for (ly0, ly1, lx0, lx1), t, hr in zip(lines[1:], (title, '승리 조건:', cond), (0.72, 0.8, 0.8)):
             mk = glyph_mask(t, (ly1 - ly0 + 1) * hr, lx1 - lx0 + 8); place.append((ly0 + (ly1 - ly0 + 1 - mk.shape[0]) // 2, lx0, mk))
-        self.bgidx = used[used < 192] if (used < 192).sum() > 8 else used
-        kof = lambda py, px, h, w: np.abs(bglum[py:py + h, px:px + w][..., None] - ramp[None, None, :]).argmin(2)
+        kof = None
         for py, px, mk in place:
             self.aa_put(out, py, px, mk, 240, kof, 3)
-        self.shadow(out)
+        out = self.fade_colors(out0, {3: (240, 256)})
         img = self.S.img.copy(); img[:240, :320] = out
         return img
 
@@ -143,26 +182,7 @@ class Card:
         keep = np.zeros_like(text)
         if ul: keep[ul[0]:ul[1] + 1] = gm[0][ul[0]:ul[1] + 1]                     # 밑줄은 남김
         erase0 = text & ~keep
-        # 원문 글자 둘레에 배경 색 번호로 구운 어두운 그림자 → 2px 넓혀 함께 지움(밑줄 행은 빼고)
-        erase = cv2.dilate(erase0.astype(np.uint8), np.ones((5, 5), np.uint8)).astype(bool) & ~keep
-        if ul: erase[ul[0]:ul[1] + 1] &= text[ul[0]:ul[1] + 1] & ~keep[ul[0]:ul[1] + 1]
-        # ① 배경 메우기
-        rgb = self.rgb[a.clip(0, 255)].copy(); rgb[erase] = 0
-        mask = erase.astype(np.uint8)
-        fill = cv2.inpaint(rgb, mask, 4, cv2.INPAINT_TELEA)
-        used = np.unique(a[~erase]); used = used[used < 192]; self.bgidx = used
-        pr = self.rgb[used].astype(int)
-        d = ((fill[erase][:, None, :].astype(int) - pr[None]) ** 2).sum(2)
-        out = a.copy(); out[erase] = used[d.argmin(1)]
-        # ②·③ 그릴 자리(원래 묶음 상자)
-        lum = lambda x: 0.3 * x[..., 0] + 0.59 * x[..., 1] + 0.11 * x[..., 2]
-        bglum = lum(self.rgb[out.clip(0, 255)].astype(float))
-
-        def learn(g):                         # 원문: 같은 자리 메운 배경 밝기 → 단계 k (단계별 밝기 가운데 값, 단조)
-            m = gm[g] & erase0; k = a[m] - 192 - 16 * g; L = lum(fill[m].astype(float))
-            med = np.array([np.median(L[k == j]) if (k == j).sum() > 3 else np.nan for j in range(16)])
-            ok = ~np.isnan(med)
-            return np.interp(np.arange(16), np.where(ok)[0], med[ok]) if ok.sum() >= 2 else np.linspace(0, 255, 16)
+        out = self.clean(text); out0 = out.copy(); self.cov = np.zeros((4, 240, 320)); self.cov[0][keep] = 1.0          # 밑줄도 글자 칸으로 다시
         # «勝利» = 묶음 3, «条件» = 묶음 2(조건 내용과 같은 묶음) → 묶음 3 의 가로 범위로 꼬리표 자리를 가름
         gx = [gm[g] & erase0 for g in range(4)]
         ys3, xs3 = np.where(gx[3]); lx1 = xs3.max() + 2
@@ -190,7 +210,6 @@ class Card:
             if not part.any(): continue
             gg = 3 if (gx[3] & part).sum() >= (lab2 & part).sum() else 2
             draws.append((gg, t, bb(part), 'lab'))
-        maps = {g: learn(g) for g in range(4)}
         for g, t, (y0, y1, x0, x1), how in draws:
             H, Wd = y1 - y0 + 1, x1 - x0 + 1
             if how == 'lab':
@@ -228,11 +247,14 @@ class Card:
                 mk = glyph_mask(t, H * 0.92, Wd + 6); place = [(y0 + (H - mk.shape[0]), x0, mk)]
             else:
                 mk = glyph_mask(t, H * 0.9, None, font=SMALL_FONT); place = [(y1 - mk.shape[0] + 1, x1 - mk.shape[1] + 1, mk)]
-            ramp = maps[g]
-            kof = lambda py, px, h, w, ramp=ramp: np.abs(bglum[py:py + h, px:px + w][..., None] - ramp[None, None, :]).argmin(2)
+            kof = None
+            if how == 'lab':                                                   # ★원문 = 勝·件 만 묶음 3(흰색 뒤 빨강), 利·条 은 묶음 2 → 승·건 / 리·조
+                py, px, mk = place[0]; w = mk.shape[1]; ink = mk.sum(0); mid = w * 3 // 8 + int(ink[w * 3 // 8:w * 5 // 8 + 1].argmin())
+                a_, b_ = mk.copy(), mk.copy(); a_[:, mid:] = 0; b_[:, :mid] = 0; first = t == '승리'
+                self.aa_put(out, py, px, a_, 0, None, 3 if first else 2); self.aa_put(out, py, px, b_, 0, None, 2 if first else 3); continue
             for py, px, mk in place:
                 self.aa_put(out, py, px, mk, 192 + 16 * g, kof, g)
-        self.shadow(out)
+        out = self.fade_colors(out0, {g: (192 + 16 * g, 208 + 16 * g) for g in range(4)})
         img = self.S.img.copy(); img[:240, :320] = out
         return img
 

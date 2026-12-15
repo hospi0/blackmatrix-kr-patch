@@ -28,6 +28,7 @@ JOBS = [
     (('CHAR.DAT', 0x1000), [87, 88, 89], '대기형 변경 모드', {'fonts': ('Galmuri11', 'Galmuri9')}),
     (('CHAR.DAT', 0x1000), [90, 91, 92], '초기 위치 변경 모드', {'fonts': ('Galmuri11', 'Galmuri9')}),
     (('CHAR.DAT', 0x1000), [103, 104, 105], '사고중', {'fonts': ('Galmuri11',)}),
+    (('CHAR.DAT', 0x2F000), list(range(14, 22)), '사고중', {'mode': 'blood', 'fonts': ('Galmuri11',)}),   # ★12-15 전투 화면 피 흐르는 思考中 8장면
     (('SYSTEM.DAT', 0x7F000), [0], '로드', {'mode': 'plate', 'fonts': ('Galmuri11',)}),
     (('SYSTEM.DAT', 0x7F000), [1], '저장', {'mode': 'plate', 'fonts': ('Galmuri11',)}),
     (('SYSTEM.DAT', 0x7F000), [2], '본체', {'mode': 'plate', 'fonts': ('Galmuri11',), 'keep': 51}),
@@ -123,7 +124,19 @@ def render_plate(px, text, opt, font, INK=7, BG=0xE, AA=0xA):
     return out
 
 
+def render_blood(px, text, opt, font, TOP=4, BOT=16, INK=8, OL=0xB):
+    """피 흐르는 글자(장면마다 핏방울이 움직임): 4~16행 글자만 갈고, 17행 아래 핏방울·글자 속 핏자국 색(9·A)은 그 장면 원본 화소 그대로"""
+    h, w = px.shape; ink, ol = outline(text_mask(text, font, opt.get('bold', True))); th, tw = ink.shape
+    if th > BOT - TOP + 1 or tw > w: return None
+    y, x = BOT - th + 1, (w - tw) // 2
+    out = np.zeros_like(px); out[BOT + 1:] = px[BOT + 1:]
+    reg = out[y:y + th, x:x + tw]; old = px[y:y + th, x:x + tw]
+    reg[ol] = OL; reg[ink] = np.where((old == 9) | (old == 0xA), old, INK)[ink]
+    return out
+
+
 def render(px, text, opt, font):
+    if opt.get('mode') == 'blood': return render_blood(px, text, opt, font)
     if opt.get('mode') == 'plate': return render_plate(px, text, opt, font)
     h, w = px.shape
     m = text_mask(text, font, opt.get('bold', True))
