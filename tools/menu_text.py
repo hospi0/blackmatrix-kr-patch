@@ -109,6 +109,13 @@ def apply(files, enc, bad):
         if not r or len(r) < 7 or not r[6]: continue
         d = files[f]; ws0 = words_of(d, o, kind, cap); n0 = len(ws0)
         try:
+            if sid == 'C_10012':                                         # ★12-15 실기 크래시: 이 기록은 «48워드(3줄) · 워드48 = 길이 0x20(32) · 32워드(2줄) · 나머지»
+                ls = r[6].split('⏎')                                    #   사슬 — 워드48·81 자리에 글자를 넣으면 길이로 읽혀 글이 어긋나고 남의 데이터까지 찍다 멈춤
+                if len(ls) != 5: raise ValueError('C_10012 는 3줄+2줄(⏎ 4개)')
+                a = layout('bsd', 48, '⏎'.join(ls[:3]), enc, 48); b = layout('bsd', 32, '⏎'.join(ls[3:]), enc, 32)
+                ws = a + [ws0[48]] + b + list(ws0[81:])
+                assert len(ws) == cap and ws[48] == ws0[48] and ws[81] == ws0[81]
+                write(d, o, kind, cap, ws, n0); n += 1; continue
             ws = layout(kind, cap, r[6], enc, n0)
             if kind == 'bsd':
                 for i, w in enumerate(ws0):
