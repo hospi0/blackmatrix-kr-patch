@@ -40,35 +40,57 @@ def write_strip(sd, k, a):
 
 
 def make(sd, k, jp, ko):
-    org = read_strip(sd, k); out = np.zeros_like(org)
-    cols = np.where(org.any(0))[0]; x0 = cols[0] if len(cols) else 0
+    org = read_strip(sd, k); out = np.zeros_like(org); org_ko = ko
+    x0 = 0
     if ko.startswith('BLACK/MATRIX'):                                   # 영어 부분 원본 화소 그대로 → 뒤 한글
         gaps = [x for x in range(50, 80) if not org[:, x].any()]; cut = min(gaps, key=lambda x: abs(x - 63)) if gaps else 63   # 真 시작 열 근처 빈 열
         out[:, :cut] = org[:, :cut]; x0 = cut + 1; ko = ko[len('BLACK/MATRIX'):].strip()
-    m = gfx_sprite.text_mask(ko, 'Galmuri11', False, gap=2, space=8)
-    if x0 + m.shape[1] > 12 * CELLS: m = gfx_sprite.text_mask(ko, 'Galmuri11', False, gap=1, space=3)   # 넘치면 간격만 좁힘
-    h, w = m.shape
-    if x0 + w > 12 * CELLS: raise ValueError('곡명 %r %dpx > %d' % (ko, x0 + w, 12 * CELLS))
-    y = (12 - h) // 2; out[y:y + h, x0:x0 + w] |= m
+    # ★12-15 실기: 게임은 칸(12px)마다 따로 스프라이트로 13px 간격에 찍는다(스테이트 VDP1 명령 x=96,109,122…) →
+    #   이어 그린 띠는 칸 경계마다 1px 틈이 끼어 글자가 갈라짐(멜·콜·얼·온). 글자 하나 = 칸 하나(대사 글꼴과 같은 방식)
+    c0 = -(-x0 // 12) if ko != org_ko else 0
+    n = (out.shape[1]) // 12
+    chars = list(ko)
+    if c0 + len(chars) > n: raise ValueError('곡명 %r %d칸 > %d' % (ko, c0 + len(chars), n))
+    for i, ch in enumerate(chars):
+        if ch == ' ': continue
+        m = gfx_sprite.text_mask(ch, 'Galmuri11', False, gap=0, space=0)
+        h, w = m.shape
+        if w > 12: m = m[:, :12]; w = 12
+        x = (c0 + i) * 12 + (12 - w) // 2; y = (12 - h) // 2
+        out[y:y + h, x:x + w] |= m
     return org, out
 
 
+def ncells(k, ko):
+    return 10                                                          # ★1882~1891 = 영어 곡 «Navy Cosmetic» — 1872 도 10칸만
+
+
 def apply(sd):
+    global CELLS
     n = 0
     for k, jp, ko in songs():
+        CELLS = ncells(k, ko)
         _, out = make(sd, k, jp, ko); write_strip(sd, k, out); n += 1
+    CELLS = 10
     return n
 
 
 def main():
     sys.stdout.reconfigure(encoding='utf-8')
     sd = bytearray(open(os.path.join(DISC, 'SYSTEM.DAT'), 'rb').read()); S = 4; rows = []
+    global CELLS
     for k, jp, ko in songs():
-        org, out = make(sd, k, jp, ko); rows.append((org, out)); print(k, jp, '→', ko)
-    im = Image.new('L', ((120 * 2 + 20) * S, len(rows) * 16 * S), 30)
+        CELLS = ncells(k, ko); org, out = make(sd, k, jp, ko); rows.append((org[:, :120], out[:, :120]) if CELLS == 10 else (org[:, :240], out[:, :240])); print(k, jp, '→', ko)
+    CELLS = 10
+    def spaced(a):                                                       # 게임처럼 칸마다 13px 간격(1px 틈)으로
+        n = a.shape[1] // 12; b = np.zeros((12, n * 13), bool)
+        for c in range(n): b[:, c * 13:c * 13 + 12] = a[:, c * 12:c * 12 + 12]
+        return b
+    W = 20 * 13
+    im = Image.new('L', ((W * 2 + 20) * S, len(rows) * 16 * S), 30)
     for i, (o, n) in enumerate(rows):
         for j, a in enumerate((o, n)):
-            im.paste(Image.fromarray((a * 255).astype(np.uint8)).resize((120 * S, 12 * S), Image.NEAREST), (j * (120 + 20) * S, i * 16 * S))
+            b = spaced(a); im.paste(Image.fromarray((b * 255).astype(np.uint8)).resize((b.shape[1] * S, 12 * S), Image.NEAREST), (j * (W + 20) * S, i * 16 * S))
     out = os.path.join(ROOT, 'work', 'check', '그림미리보기_곡명.png'); im.save(out); print('→', out)
 
 

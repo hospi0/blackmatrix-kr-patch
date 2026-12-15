@@ -8,7 +8,7 @@ import os, sys, shutil, hashlib, struct
 HERE = os.path.dirname(os.path.abspath(__file__)); ROOT = os.path.dirname(HERE); sys.path.insert(0, HERE)
 import iso, track2
 from cdrom_ecc import recalc_sector
-FILES = ('SYSTEM.DAT', 'SCENARIO.DAT', 'PARAMETA.DAT', '1ST.BIN', 'CHAR.DAT', 'EVENT.DAT', 'MAP.DAT', 'GRAPHIC.DAT')
+FILES = ('SYSTEM.DAT', 'SCENARIO.DAT', 'PARAMETA.DAT', '1ST.BIN', 'CHAR.DAT', 'EVENT.DAT', 'MAP.DAT', 'GRAPHIC.DAT', 'MINIGAME.DAT')
 OUT = os.path.join(ROOT, 'work', 'out', 'build')
 
 

@@ -15,6 +15,7 @@ r"""Black/Matrix 새턴 한글 빌더 (2026-12-14, 하스피 «새턴 적재기 
   python tools/build.py --disc     → tools/disc.py 로 트랙 1 만들기 ⛔하스피 허락 후"""
 import os, sys, re, glob, struct, collections
 HERE = os.path.dirname(os.path.abspath(__file__)); ROOT = os.path.dirname(HERE); sys.path.insert(0, HERE)
+import gfx_minigame
 import psi, scen, fontmap, kfont, scen_build, extract_psi, extract_tsv, extract_param_tsv as XP, menu_text, gfx_sprite, gfx_scr, gfx_card, gfx_song
 DISC = os.path.join(ROOT, 'work', 'disc1'); OUT = os.path.join(ROOT, 'work', 'build')
 FONT_OFF = 0x2E000; SONG = range(1792, 2042)
@@ -157,7 +158,7 @@ def leads_for(jb, kb):
 def main():
     sys.stdout.reconfigure(encoding='utf-8')
     os.makedirs(OUT, exist_ok=True); rep = []; warn = collections.Counter(); wex = collections.defaultdict(list)
-    files = {n: bytearray(open(os.path.join(DISC, n), 'rb').read()) for n in ('SYSTEM.DAT', 'SCENARIO.DAT', 'PARAMETA.DAT', '1ST.BIN', 'CHAR.DAT', 'EVENT.DAT', 'MAP.DAT', 'GRAPHIC.DAT')}
+    files = {n: bytearray(open(os.path.join(DISC, n), 'rb').read()) for n in ('SYSTEM.DAT', 'SCENARIO.DAT', 'PARAMETA.DAT', '1ST.BIN', 'CHAR.DAT', 'EVENT.DAT', 'MAP.DAT', 'GRAPHIC.DAT', 'MINIGAME.DAT')}
     K = load_scen(); P = load_param(); NE, NAMES = load_nameentry()
     # 대본 위치 → id (extract_tsv 와 같은 차례)
     R = list(extract_psi.rows(os.path.join(DISC, 'SCENARIO.DAT')))
@@ -244,7 +245,7 @@ def main():
         assert k not in prot and k not in SONG
         sd[FONT_OFF + k * 24:FONT_OFF + k * 24 + 24] = kfont.glyph_bytes(c)
     # ── 그림(12-14 밤): 스프라이트 SCL4 · 화면 SCR · 전투 카드·결과·순위 · 곡명 글꼴 칸
-    ng = gfx_sprite.apply(files); ns = gfx_scr.apply(files); nc = gfx_card.apply(files); nso = gfx_song.apply(sd)
+    ng = gfx_sprite.apply(files); ns = gfx_scr.apply(files); nc = gfx_card.apply(files); nso = gfx_song.apply(sd); nmg = gfx_minigame.apply(files)
     rep.append('그림: 스프라이트 %d · 화면 %d · 카드·결과 %d · 곡명 %d' % (ng, ns, nc, nso))
     # ── 대본 다시 짜기 + 다시 풀기
     if bad:
@@ -259,7 +260,7 @@ def main():
     assert nmsg == len(R) + extra, (nmsg, len(R), extra)
     rep.append('SCENARIO %d → %d B (%+d 섹터) · 메시지·선택지 %d 다시 풀림' % (len(old), len(new), (len(new) - len(old)) // 2048, nmsg))
     for n, d in (('SYSTEM.DAT', sd), ('PARAMETA.DAT', pd), ('1ST.BIN', fb), ('CHAR.DAT', files['CHAR.DAT']), ('EVENT.DAT', files['EVENT.DAT']),
-                 ('MAP.DAT', files['MAP.DAT']), ('GRAPHIC.DAT', files['GRAPHIC.DAT'])):
+                 ('MAP.DAT', files['MAP.DAT']), ('GRAPHIC.DAT', files['GRAPHIC.DAT']), ('MINIGAME.DAT', files['MINIGAME.DAT'])):
         assert len(d) == os.path.getsize(os.path.join(DISC, n)), n                # 그림은 제자리(크기 그대로)
         open(os.path.join(OUT, n), 'wb').write(bytes(d))
     open(os.path.join(OUT, 'SCENARIO.DAT'), 'wb').write(new)
