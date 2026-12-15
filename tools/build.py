@@ -81,6 +81,10 @@ def load_param():
     return P
 
 
+def load_token():
+    return [(int(c[0], 16), c[1], c[2]) for c in (l.split('\t') for l in open(os.path.join(ROOT, 'data', 'trans', 'param_token_ko.tsv'), encoding='utf-8').read().splitlines()[1:])]
+
+
 def load_nameentry():
     N = {}; names = []
     for l in open(os.path.join(ROOT, 'data', 'nameentry.tsv'), encoding='utf-8').read().splitlines()[1:]:
@@ -170,7 +174,8 @@ def main():
     miss = [kj for kj in where if ids[kj] not in K or not K[ids[kj]][5]]
     if miss: raise SystemExit('⛔ 번역 없는 대사 %d' % len(miss))
     MK = [r[6] for r in menu_text.load().values() if len(r) > 6 and r[6]]
-    texts = [K[i][5] for i in K] + list(P.values()) + list(NE.values()) + [n for _, n in NAMES] + MK
+    TOK = load_token()
+    texts = [K[i][5] for i in K] + list(P.values()) + list(NE.values()) + [n for _, n in NAMES] + MK + [t[2] for t in TOK]
     prot = protected_codes(files)
     C = Codec(texts, prot)
     rep.append('한글 음절 %d · 보호 칸 %d · 배정 범위 %d~%d' % (len(C.slot), len(prot), min(C.slot.values()), max(C.slot.values())))
@@ -226,6 +231,19 @@ def main():
         for k in range(len(w), cap): struct.pack_into('>H', pd, off + 2 + 2 * k, fill)
         np_ += 1
     rep.append('PARAMETA 문자열 %d곳' % np_)
+    # ★12-15 하스피 «『포션』を퍼석»: 이름·숫자를 끼우는 코드(F1xx)가 든 시스템 문구는 XP.scan 이 건너뜀 → 따로(0x80 바이트 고정 칸)
+    o0 = open(os.path.join(DISC, 'PARAMETA.DAT'), 'rb').read()
+    for off, jp, ko in TOK:
+        n = W(o0, off); src = [W(o0, off + 2 + 2 * k) for k in range(n)]; w = C.encode(ko)
+        show = ''.join(ch[x] if x < 1792 and x not in (32, 0xCE) else {32: ' ', 0xF000: '⏎'}.get(x, '{%04X}' % x) for x in src)
+        if show != jp: bad.append('PARAMETA %X 원문이 표와 다름 %r' % (off, show)); continue
+        if sorted(x for x in src if x > 0xF000 or x == 0xCE) != sorted(x for x in w if x > 0xF000 or x == 0xCE): bad.append('PARAMETA %X 끼움 코드가 원문과 다름' % off); continue
+        if len(w) > 63: bad.append('PARAMETA %X 칸 넘침' % off); continue
+        struct.pack_into('>H', pd, off, len(w)); struct.pack_into('>63H', pd, off + 2, *(w + [0] * (63 - len(w))))
+    for off in range(0x14800, 0x16000, 0x80):                              # 이 구간에 가나·한자가 원문 그대로 남으면 멈춤
+        n = W(o0, off); src = [W(o0, off + 2 + 2 * k) for k in range(min(n, 63))]
+        if pd[off:off + 0x80] == o0[off:off + 0x80] and any(x < 1792 and re.match('[ぁ-ヶ一-鿿]', ch[x] or '') for x in src): bad.append('PARAMETA %X 시스템 문구 번역 빠짐' % off)
+    rep.append('끼움 문구 %d곳' % len(TOK))
     # ── 이름 입력
     for key, (a, b) in (('표1', (0x16080, 0x16100)), ('표2', (0x16180, 0x16200))):
         t = C.encode(NE[key]); assert len(t) == 90

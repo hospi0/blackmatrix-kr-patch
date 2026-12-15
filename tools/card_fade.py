@@ -1,10 +1,11 @@
 # -*- coding: utf-8 -*-
 r"""전투 카드 글자 밝히기 확장 (2026-12-15 하스피 «가장자리도 같이 떠오르게») — 1ST.BIN 0x0603A1BA(팔레트를 한 목표 색으로 밝히는 공용 함수)의 반복문만 제자리에서 다시 씀
   원래: out = src + (목표 − src) × 비율/255 (칸마다 같은 목표·비율)
-  새로: «목표 0x7FFF(흰색) · 시작 칸 ≥ 192 · 그 칸 원본 색의 bit15 가 꺼짐» 인 칸만 칸 번호 & 3 으로 가름
+  새로: «목표 0x7FFF(흰색) · 시작 칸 ≥ 160(전투 결과 화면 = 160~, 카드 = 192~) · 그 칸 원본 색의 bit15 가 꺼짐» 인 칸만 칸 번호 & 3 으로 가름
         0 = 흰색 쪽 1/4 · 1 = 3/8 · 3 = 1/2 (글자 가장자리) · 2 = 검은색 쪽 9/16 (그림자). 나머지 칸은 원래와 바이트까지 같은 결과
   ★22시 실기 고침: 게임은 16칸씩 따로 밝힘(장 번호 192~207 → 제목 208~223 → 조건 224~255 함께 60·60·180프레임) 뒤 240~255(원문 勝·件)만 현재 색에서 빨강 0x001F 로 60프레임.
     그래서 특별 칸은 결과에도 bit15 를 꺼 둬(현재 색 → 원본 색 복사 뒤에도 구분) 빨강 때는 «흰색이 빨강으로 바뀐 만큼 × 덮임» 만 뺌(그림자는 그대로)
+  전투 결과 화면(상태기 0x0600C7C0): 160~191 흰색 120프레임 → 160~175 만 어두운 빨강 0x0C76 → 192·208·224·240 묶음 차례로 흰색
   bit15 는 이 게임 카드 51장 팔레트에서 모두 켜져 있음(꺼진 칸은 우리가 만든 칸뿐) · VDP2 특수 색 계산도 안 씀(SFCCMD=0)
   apply(1ST.BIN bytearray) · python tools/card_fade.py → 흉내기로 원래 함수와 비교"""
 import os, sys, struct
@@ -25,18 +26,19 @@ mov.l r3,@r15
 cmp/pz r9
 bf norm
 mov.w @(0xa,r12),r0
-mov #0x60,r1
+mov #0x50,r1
 shll r1
 cmp/ge r1,r0
 bf norm
+mov.l #0x7fff,r1
+cmp/eq r1,r8
+bt spec
 mov #0x1f,r1
 cmp/eq r1,r8
 bt red
-mov.l #0x7fff,r1
+mov.l #0xc76,r1
 cmp/eq r1,r8
 bf norm
-bra spec
-nop
 red:
 mov r6,r7
 spec:
@@ -196,7 +198,13 @@ def main():
         elif i & 3 == 2: e = [v * (1 - SHADOW) for v in b]
         else: c = LEVEL[i & 3]; e = [b[0] + (31 - b[0]) * c, b[1] * (1 - c), b[2] * (1 - c)]
         assert max(abs(x - y) for x, y in zip(e, g)) < 2.6, (i, b, e, g)
-    print('흰색 뒤 빨강 — 가장자리·그림자 맞음')
+    s, src = mk(0xA0, 0xB0, 0x7FFF, 1); w = struct.unpack_from('>256H', simulate(h, s, 255), 0x873F0 + 0x21A)
+    s2 = bytearray(s); struct.pack_into('>H', s2, 0x18, 0xC76); struct.pack_into('>256H', s2, 0x1A, *w); o = struct.unpack_from('>256H', simulate(h, bytes(s2), 255), 0x873F0 + 0x21A)
+    for i in range(0xA0, 0xB0):
+        b = [src[i] >> k & 31 for k in (0, 5, 10)]; g = [o[i] >> k & 31 for k in (0, 5, 10)]; c = LEVEL.get(i & 3)
+        e = [22, 3, 3] if src[i] & 0x8000 else [v * (1 - SHADOW) for v in b] if c is None else [v * (1 - c) + t * c for v, t in zip(b, (22, 3, 3))]
+        assert max(abs(x - y) for x, y in zip(e, g)) < 2.6, (i, b, e, g)
+    print('흰색 뒤 빨강 두 가지 — 가장자리·그림자 맞음')
 
 
 if __name__ == '__main__': main()

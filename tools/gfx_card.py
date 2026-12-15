@@ -41,14 +41,14 @@ def parse_ko(ko):
 SMALL_FONT = r'C:\claude\utils\font\nanum-gothic\NanumGothicBold.ttf'   # ★12-15 하스피 «저해상도라 알아보기 힘들어»: 작은 글(전투 N·승리 조건)은 굵은 고딕
 
 
-def glyph_mask(text, h, w=None, squash_min=0.55, cov=False, font=None):
+def glyph_mask(text, h, w=None, squash_min=0.55, cov=False, font=None, stroke=None):
     """글을 잉크 높이 h 로 그린 bool 배열 — 폭 w 넘으면 가로로 눌러 맞춤(최소 squash_min 배), 그래도 넘치면 높이를 줄임"""
     FNT = font or FONT
     size = G.fit_size(FNT, h)
     while True:
         f = ImageFont.truetype(FNT, size * SS)
         im = Image.new('L', (len(text) * size * SS * 2 + 40, size * SS * 3), 0)
-        ImageDraw.Draw(im).text((10, size * SS), text, font=f, fill=255, stroke_width=SS // 4, stroke_fill=255)   # 12-15 하스피 «조금 덜 두껍게»: SS//2 → SS//4
+        ImageDraw.Draw(im).text((10, size * SS), text, font=f, fill=255, stroke_width=SS // 4 if stroke is None else stroke, stroke_fill=255)   # 12-15 하스피 «조금 덜 두껍게»: SS//2 → SS//4
         a = np.array(im); ys, xs = np.where(a > 0); a = a[ys.min():ys.max() + 1, xs.min():xs.max() + 1]
         th, tw = a.shape[0] / SS, a.shape[1] / SS
         sx = 1.0 if (w is None or tw <= w) else w / tw
@@ -259,6 +259,24 @@ class Card:
         return img
 
 
+def run_result(files):
+    """전투 결과 화면(CHAR.DAT 0xE8800) — ★12-15 하스피 실기: 색 묶음 160 = 빨개지는 글자(원문 戦 → «전»), 176 = 나머지 큰 글·RANK, 192 EXP · 208 MONEY · 224 BLOOD~TOTAL · 240 턴 수·시간.
+    한글은 카드와 같은 떠오르는 가장자리(fade_colors), 영어·콜론·줄은 원본 화소 그대로(색 번호만 새로)"""
+    c = Card(files, 'CHAR.DAT', 0xE8800); a = c.a; text = a >= 160; out0 = c.clean(text); jp = np.zeros_like(text)
+    for x0, y0, x1, y1 in ((16, 17, 82, 113), (157, 96, 222, 152), (138, 186, 229, 224)): jp[y0:y1 + 1, x0:x1 + 1] = True
+    c.cov = np.zeros((6, 240, 320))
+    for g in range(6): c.cov[g][(a >= 160 + 16 * g) & (a < 176 + 16 * g) & ~jp] = 1.0
+    for i, t in enumerate(('전투', '승리', '결과')):
+        mk = glyph_mask(t, 28, 63); py = (19, 51, 83)[i] + (29 - mk.shape[0]) // 2; px = 18 + (62 - mk.shape[1]) // 2
+        if i: c.aa_put(None, py, px, mk, 0, None, 1); continue
+        w = mk.shape[1]; ink = mk.sum(0); mid = w * 3 // 8 + int(ink[w * 3 // 8:w * 5 // 8 + 1].argmin()); l, r = mk.copy(), mk.copy(); l[:, mid:] = 0; r[:, :mid] = 0
+        c.aa_put(None, py, px, l, 0, None, 0); c.aa_put(None, py, px, r, 0, None, 1)
+    for t, x, y, g in (('획득', 160, 99, 4), ('보너스', 160, 118, 4), ('이월', 160, 137, 4), ('턴 수', 141, 189, 5), ('커맨드 시간', 141, 209, 5)):
+        mk = glyph_mask(t, 14, 86, font=SMALL_FONT, stroke=0); c.aa_put(None, y + (14 - mk.shape[0]) // 2, x, mk, 0, None, g)
+    out = c.fade_colors(out0, {g: (160 + 16 * g, 176 + 16 * g) for g in range(6)})
+    img = c.S.img.copy(); img[:240, :320] = out; return c, img
+
+
 # ── 전투 결과·순위 화면(CHAR.DAT) — 상자마다 «글자 화소 고르기 → 배경 메우기 → 다시 그리기»
 GOB = r'C:\claude\utils\font\nanum-gothic\NanumGothicBold.ttf'
 SCREENS = [
@@ -389,7 +407,9 @@ def apply(files):
         C = Card(files, fn, off); img = C.run(ko); body, nc = C.S.encode(img)
         files[fn][off:off + C.S.slot] = body; n += 1
     for fn, off, regions in SCREENS:
-        S, img = redraw(files, fn, off, regions); body, nc = S.encode(img); files[fn][off:off + S.slot] = body; n += 1
+        if off == 0xE8800: c_, img = run_result(files); S = c_.S
+        else: S, img = redraw(files, fn, off, regions)
+        body, nc = S.encode(img); files[fn][off:off + S.slot] = body; n += 1
     return n
 
 
