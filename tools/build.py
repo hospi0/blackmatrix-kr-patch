@@ -26,6 +26,7 @@ WIDTH = 17
 # ★실기(12-15 하스피 스샷): 대사 창 한 줄 = 들여쓰기 포함 16칸 + 끝에 닫는 부호 1칸만 매달 수 있음(원본 17워드 줄은 전부 끝이 、！ 등).
 #   넘치면 엔진이 저절로 줄을 넘겨 3줄을 넘고, 그러면 기다리지 않고 다음 쪽으로 넘어가 버린다 → 빌더에서 다시 접음(ss_wrap)
 PAGED = []
+PUNCT_SP = re.compile(r'([,.!?…，．！？、。])[ 　]+(?=\S)')   # ★12-15 하스피: 다시 접은 뒤 부호 뒤 공백 무조건 지움(전 프로젝트 규칙)
 BOX = 16; HANG = set(',，.．!！?？、。)）』」~～')
 
 
@@ -185,6 +186,7 @@ def main():
                 out = kl[:1] if spk else []
                 m = re.match(r'(\d+)줄', row[3]); nmax = int(m.group(1)) if m else 3   # 원본 줄 수 그대로(원본 4·5줄 대사는 원본처럼 한 메시지 — 12-15 하스피 «음성 대사랑 안 맞을 위험», 3줄 제한 되돌림)
                 ld = leads_for(jb, kb); kb2, ld2 = ss_wrap(kb, ld, nmax)
+                kb2 = [PUNCT_SP.sub(r'\1', x) for x in kb2]
                 if kb2 != kb: warn['창 폭 다시 접음'] += 1
                 out += ['{sp}' * n + x for n, x in zip(ld2, kb2)]
                 body = out[1:] if spk else out
